@@ -86,7 +86,7 @@ export function projectsView() {
       h('div', { class: 'row' }, p.deadline ? h('span', { class: 'small muted' }, 'Due ' + fmtDate(p.deadline)) : null, status),
       h('div', { class: 'bar', role: 'img', 'aria-label': pct + ' percent done' }, h('span', { style: `width:${pct}%` })),
       h('p', { class: 'small muted' }, `${prog.done} of ${prog.total} tasks done`),
-      isMember ? [tabs, body] : h('p', { class: 'muted' }, 'You are not on this project. Ask a project lead to add you.'));
+      ...(isMember ? [tabs, body] : [h('p', { class: 'muted' }, 'You are not on this project. Ask a project lead to add you.')]));
     if (!isMember) return;
     if (tab === 'tasks') await tasksTab(body, id, members, isLead);
     if (tab === 'docs') await docsTab(body, id, isLead);
