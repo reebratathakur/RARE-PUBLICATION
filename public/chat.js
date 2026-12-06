@@ -83,8 +83,9 @@ export function chatView(ctx) {
     const body = ta.value.trim();
     if (!body) return;
     ta.value = '';
-    const ok = await attempt(() => q(sb.from('messages').insert({ conversation_id: active, sender_id: state.uid, body })));
-    if (!ok) ta.value = body;
+    let failed = false;
+    await attempt(async () => { await q(sb.from('messages').insert({ conversation_id: active, sender_id: state.uid, body })); }).then((r) => { failed = r === undefined; });
+    if (failed && !ta.value) ta.value = body;
     loadMessages();
   }
   sendBtn.addEventListener('click', send);
@@ -96,6 +97,9 @@ export function chatView(ctx) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'reactions' }, refresh)
     .subscribe();
   onLeave(() => sb.removeChannel(ch));
+  // Fallback in case live updates are blocked: check for new messages every few seconds.
+  const poll = setInterval(() => { if (!document.hidden) loadConvs().then(loadMessages).catch(() => {}); }, 6000);
+  onLeave(() => clearInterval(poll));
 
   loadConvs().then(loadMessages).catch((e) => attempt(() => { throw e; }));
   return root;
