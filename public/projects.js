@@ -4,7 +4,16 @@ const KINDS = {
   "Writers' Room": [['novel', 'Novel'], ['story', 'Story'], ['script', 'Script'], ['collaborative', 'Collaborative writing'], ['other', 'Other']],
   'Film Studio': [['film', 'Film'], ['animation', 'Animation'], ['script', 'Script'], ['other', 'Other']],
 };
-const DOC_KINDS = [['story', 'Story or chapter'], ['script', 'Script'], ['storyboard', 'Storyboard'], ['notes', 'Notes']];
+const DOC_KINDS_BY_ROOM = {
+  "Writers' Room": [['story', 'Story or chapter'], ['script', 'Script'], ['notes', 'Notes']],
+  'Film Studio': [['script', 'Script'], ['storyboard', 'Storyboard'], ['shotlist', 'Shot list'], ['breakdown', 'Scene breakdown'], ['callsheet', 'Call sheet'], ['casting', 'Casting notes'], ['locations', 'Location notes'], ['notes', 'Notes']],
+};
+const DOC_LABELS = { story: 'Story or chapter', script: 'Script', storyboard: 'Storyboard', notes: 'Notes', shotlist: 'Shot list', breakdown: 'Scene breakdown', callsheet: 'Call sheet', casting: 'Casting notes', locations: 'Location notes' };
+const STAGES = [['development', 'Development'], ['pre_production', 'Pre-production'], ['production', 'Production'], ['post_production', 'Post-production'], ['released', 'Released']];
+const STAGE_LABEL = Object.fromEntries(STAGES);
+const TEAMS = [['writing', 'Writing'], ['direction', 'Direction'], ['camera', 'Camera'], ['sound', 'Sound'], ['editing', 'Editing'], ['vfx', 'VFX'], ['art', 'Art and design'], ['production', 'Production']];
+const TEAM_LABEL = Object.fromEntries(TEAMS);
+let curProject = null;
 
 function allowedRooms() {
   if (isHead() || state.me.dept === 'Both') return ROOMS;
@@ -49,7 +58,7 @@ export function projectsView() {
             const g = pmap.get(p.id) || { total: 0, done: 0 };
             const pct = g.total ? Math.round((g.done / g.total) * 100) : 0;
             return h('div', { class: 'card col' },
-              h('div', { class: 'row' }, deptTag(p.dept), h('span', { class: 'tag ' + (p.status === 'active' ? 't-ok' : 't-warn') }, p.status), mine.has(p.id) ? h('span', { class: 'small muted' }, 'You are on this') : null),
+              h('div', { class: 'row' }, deptTag(p.dept), h('span', { class: 'tag ' + (p.status === 'active' ? 't-ok' : 't-warn') }, p.status), p.dept === 'Film Studio' ? h('span', { class: 'tag' }, STAGE_LABEL[p.stage || 'development']) : null, mine.has(p.id) ? h('span', { class: 'small muted' }, 'You are on this') : null),
               h('h3', { style: 'font-size:22px' }, p.title),
               p.deadline ? h('p', { class: 'small muted' }, 'Due ' + fmtDate(p.deadline)) : null,
               h('div', { class: 'bar', role: 'img', 'aria-label': pct + ' percent of tasks done' }, h('span', { style: `width:${pct}%` })),
@@ -63,6 +72,7 @@ export function projectsView() {
     openId = id;
     tab = tab || 'tasks';
     const p = await q(sb.from('projects').select('*').eq('id', id).single());
+    curProject = p;
     const members = await q(sb.from('project_members').select('*').eq('project_id', id));
     const meRow = members.find((m) => m.member_id === state.uid);
     const isMember = !!meRow || isHead();
@@ -74,6 +84,10 @@ export function projectsView() {
       ['active', 'paused', 'done'].map((s) => h('option', { value: s, selected: p.status === s }, s)));
     status.addEventListener('change', () => attempt(async () => { await q(sb.from('projects').update({ status: status.value }).eq('id', id)); }, 'Status updated.'));
 
+    const stage = p.dept === 'Film Studio' ? h('select', { id: 'pd-stage', 'aria-label': 'Production stage', disabled: !isLead },
+      STAGES.map(([v, l]) => h('option', { value: v, selected: (p.stage || 'development') === v }, l))) : null;
+    if (stage) stage.addEventListener('change', () => attempt(async () => { await q(sb.from('projects').update({ stage: stage.value }).eq('id', id)); }, 'Stage updated.'));
+
     const body = h('div', { class: 'col' });
     const tabs = h('div', { class: 'tabs' });
     const T = [['tasks', 'Tasks'], ['docs', 'Documents'], ['team', 'Team'], ['activity', 'Activity']];
@@ -83,7 +97,11 @@ export function projectsView() {
       h('div', null, h('button', { class: 'btn sm', onclick: () => showList() }, 'All projects')),
       h('div', { class: 'row' }, deptTag(p.dept), h('h2', { style: 'margin:0' }, p.title)),
       p.description ? h('p', { class: 'muted' }, p.description) : null,
-      h('div', { class: 'row' }, p.deadline ? h('span', { class: 'small muted' }, 'Due ' + fmtDate(p.deadline)) : null, status),
+      isLead ? h('div', null, h('button', { class: 'btn sm danger', onclick: () => {
+        if (!confirm('Delete "' + p.title + '"? All its tasks, documents and activity are erased for good. This cannot be undone.')) return;
+        attempt(async () => { await q(sb.from('projects').delete().eq('id', id)); showList(); }, 'Project deleted.');
+      } }, 'Delete project')) : null,
+      h('div', { class: 'row' }, p.deadline ? h('span', { class: 'small muted' }, 'Due ' + fmtDate(p.deadline)) : null, stage, status),
       h('div', { class: 'bar', role: 'img', 'aria-label': pct + ' percent done' }, h('span', { style: `width:${pct}%` })),
       h('p', { class: 'small muted' }, `${prog.done} of ${prog.total} tasks done`),
       ...(isMember ? [tabs, body] : [h('p', { class: 'muted' }, 'You are not on this project. Ask a project lead to add you.')]));
@@ -100,14 +118,16 @@ export function projectsView() {
     const who = h('select', { id: 'tk-who', 'aria-label': 'Assignee' }, h('option', { value: '' }, 'Unassigned'),
       members.map((m) => h('option', { value: m.member_id }, nameOf(m.member_id))));
     const due = h('input', { id: 'tk-due', type: 'date', 'aria-label': 'Due date' });
+    const isFilm = curProject && curProject.dept === 'Film Studio';
+    const team = isFilm ? h('select', { id: 'tk-team', 'aria-label': 'Team' }, h('option', { value: '' }, 'No team'), TEAMS.map(([v, l]) => h('option', { value: v }, l))) : null;
     const add = h('form', { class: 'row', onsubmit: (e) => {
       e.preventDefault();
       if (!t.value.trim()) return;
       attempt(async () => {
-        await q(sb.from('tasks').insert({ project_id: id, title: t.value.trim(), assignee_id: who.value || null, due_date: due.value || null, created_by: state.uid }));
+        await q(sb.from('tasks').insert({ project_id: id, title: t.value.trim(), assignee_id: who.value || null, due_date: due.value || null, team: team && team.value ? team.value : null, created_by: state.uid }));
         showDetail(id, 'tasks');
       });
-    } }, h('div', { style: 'flex:2 1 220px' }, t), h('div', { style: 'flex:1 1 160px' }, who), h('div', { style: 'flex:1 1 150px' }, due), h('button', { class: 'btn pri', type: 'submit' }, 'Add task'));
+    } }, h('div', { style: 'flex:2 1 220px' }, t), h('div', { style: 'flex:1 1 160px' }, who), h('div', { style: 'flex:1 1 150px' }, due), team ? h('div', { style: 'flex:1 1 150px' }, team) : null, h('button', { class: 'btn pri', type: 'submit' }, 'Add task'));
     box.replaceChildren(add);
     if (!tasks.length) box.append(h('p', { class: 'muted' }, 'No tasks yet.'));
     ['todo', 'doing', 'done'].forEach((st) => {
@@ -120,7 +140,7 @@ export function projectsView() {
         const overdue = x.due_date && x.status !== 'done' && new Date(x.due_date) < new Date(new Date().toDateString());
         box.append(h('div', { class: 'card row between' },
           h('div', { class: 'col', style: 'gap:4px' }, h('strong', null, x.title),
-            h('span', { class: 'small muted' }, (x.assignee_id ? nameOf(x.assignee_id) : 'Unassigned') + (x.due_date ? ' · due ' + fmtDate(x.due_date) : ''), overdue ? h('span', { class: 't-bad' }, ' (overdue)') : null)),
+            h('span', { class: 'small muted' }, (x.team ? TEAM_LABEL[x.team] + ' · ' : '') + (x.assignee_id ? nameOf(x.assignee_id) : 'Unassigned') + (x.due_date ? ' · due ' + fmtDate(x.due_date) : ''), overdue ? h('span', { class: 't-bad' }, ' (overdue)') : null)),
           h('div', { class: 'row' }, sel, isLead ? h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await q(sb.from('tasks').delete().eq('id', x.id)); showDetail(id, 'tasks'); }) }, 'Delete') : null)));
       });
     });
@@ -128,7 +148,7 @@ export function projectsView() {
 
   async function docsTab(box, id, isLead) {
     const docs = await q(sb.from('project_docs').select('id, kind, title, review_status, version, updated_at, updated_by').eq('project_id', id).order('updated_at', { ascending: false }));
-    const kind = h('select', { id: 'dc-kind' }, DOC_KINDS.map(([v, l]) => h('option', { value: v }, l)));
+    const kind = h('select', { id: 'dc-kind' }, (DOC_KINDS_BY_ROOM[curProject ? curProject.dept : "Writers' Room"]).map(([v, l]) => h('option', { value: v }, l)));
     const title = h('input', { id: 'dc-title', maxlength: 120, placeholder: 'Title' });
     const add = h('form', { class: 'row', onsubmit: (e) => {
       e.preventDefault();
@@ -142,7 +162,7 @@ export function projectsView() {
     if (!docs.length) box.append(h('p', { class: 'muted' }, 'No documents yet. Add a story, script or storyboard.'));
     docs.forEach((d) => box.append(h('div', { class: 'card row between' },
       h('div', { class: 'col', style: 'gap:4px' }, h('strong', null, d.title),
-        h('span', { class: 'small muted' }, `${d.kind} · v${d.version} · ${fmt(d.updated_at)} · ${d.updated_by ? nameOf(d.updated_by) : ''}`)),
+        h('span', { class: 'small muted' }, `${DOC_LABELS[d.kind] || d.kind} · v${d.version} · ${fmt(d.updated_at)} · ${d.updated_by ? nameOf(d.updated_by) : ''}`)),
       h('div', { class: 'row' }, h('span', { class: 'tag ' + ({ approved: 't-ok', submitted: 't-warn', changes_requested: 't-bad', draft: '' }[d.review_status]) }, d.review_status.replace('_', ' ')),
         h('button', { class: 'btn sm', onclick: () => openDoc(box, id, d.id, isLead) }, 'Open')))));
   }
